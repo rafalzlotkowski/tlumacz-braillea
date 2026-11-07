@@ -1,10 +1,10 @@
-"""Geometria siatki: z wyprostowanych kropek (tablica xy) do komórek i tekstu. Bez OpenCV."""
+"""Geometria siatki: z wyprostowanych kropek"""
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from config import Config
-from letters import BLANK, decode_cells
+from letters import decode_cells
 
 
 @dataclass
@@ -63,62 +63,57 @@ def resolve_line_tops(centers_per_line, d_y):
     return tops
 
 
-def assign_columns(xs, x0, P, dx):
-    """Numer komórki k i kolumna c (0/1) dla każdej kropki."""
-    u = xs - x0
-    k0 = np.round(u / P)
-    k1 = np.round((u - dx) / P)
-    e0 = np.abs(u - k0 * P)
-    e1 = np.abs(u - dx - k1 * P)
+def _circ(u, a, period):
+    return np.abs((u - a + period / 2) % period - period / 2)
+
+
+def fit_line(xs, d, p_range, dx_range):
+    """Siatka całej linii: rozstaw komórek P, szerokość komórki dx i faza. Zwraca (P, dx, x0)."""
+    xs = np.sort(np.asarray(xs, float))
+    xmin = float(xs[0])
+    u0 = xs - xmin
+    best = (np.inf, None)
+    for P in np.arange(p_range[0], p_range[1], 0.25):
+        u = u0 % P
+        phases = np.arange(0.0, P, 1.0)
+        for dx in np.arange(dx_range[0], dx_range[1] + 1e-9, 1.0):
+            cap = 0.35 * dx
+            r = np.minimum(_circ(u[:, None], phases[None, :], P),
+                           _circ(u[:, None], phases[None, :] + dx, P))
+            cost = (np.minimum(r, cap) ** 2).sum(axis=0)
+            i = int(np.argmin(cost))
+            if cost[i] < best[0]:
+                best = (float(cost[i]), (P, dx, xmin + phases[i]))
+    P, dx, x0 = best[1]
+    for _ in range(3):
+        k0 = np.round((xs - x0) / P)
+        k1 = np.round((xs - x0 - dx) / P)
+        e0 = np.abs(xs - x0 - k0 * P)
+        e1 = np.abs(xs - x0 - dx - k1 * P)
+        c = (e1 < e0).astype(int)
+        k = np.where(c == 1, k1, k0)
+        ok = np.minimum(e0, e1) < 0.35 * dx
+        if ok.sum() < 6 or np.ptp(k[ok]) < 2:
+            break
+        A = np.column_stack([np.ones(ok.sum()), k[ok], c[ok]])
+        x0, P, dx = [float(v) for v in np.linalg.lstsq(A, xs[ok], rcond=None)[0]]
+    return P, dx, x0
+
+
+def assign_cells(xs, x0, P, dx):
+    """Numer komórki k i kolumna c (0/1) dla każdej kropki; k liczone od najmniejszego."""
+    k0 = np.round((xs - x0) / P)
+    k1 = np.round((xs - x0 - dx) / P)
+    e0 = np.abs(xs - x0 - k0 * P)
+    e1 = np.abs(xs - x0 - dx - k1 * P)
     use1 = e1 < e0
-    return np.where(use1, k1, k0).astype(int), use1.astype(int)
-
-
-def _fit_from_anchor(xs, x0, P, dx, cap):
-    """Doprecyzowuje fazę x0 (mediana reszt) i zwraca koszt dopasowania."""
-    for _ in range(2):
-        k, c = assign_columns(xs, x0, P, dx)
-        shift = float(np.median(xs - (x0 + k * P + c * dx)))
-        x0 += float(np.clip(shift, -0.35 * dx, 0.35 * dx))
-    k, c = assign_columns(xs, x0, P, dx)
-    res = np.abs(xs - (x0 + k * P + c * dx))
-    return float((np.minimum(res, cap) ** 2).sum()), x0, k, c
-
-
-def fit_word(xs, P, dx):
-    """Siatka jednego wyrazu. Zwraca (x0, k, c); k liczone od 0."""
-    cap = 0.35 * dx
-    left = _fit_from_anchor(xs, float(xs.min()), P, dx, cap)
-    right = _fit_from_anchor(xs, float(xs.min()) - dx, P, dx, cap)
-    use_right = right[0] + 0.25 * cap ** 2 < left[0]
-    _, x0, k, c = right if use_right else left
-    kmin = int(k.min())
-    return x0 + kmin * P, k - kmin, c
-
-
-def _pitch_cost(multi, P, dx, cap):
-    return sum(min(_fit_from_anchor(xs, float(xs.min()), P, dx, cap)[0],
-                   _fit_from_anchor(xs, float(xs.min()) - dx, P, dx, cap)[0])
-               for xs in multi)
-
-
-def fit_cell_pitch(words_xs, d, dx, cfg: Config):
-    """Rozstaw komórek P wspólny dla całego ROI (przeszukiwanie zgrubne, potem dokładne)."""
-    cap = 0.35 * dx
-    multi = [xs for xs in words_xs if np.ptp(xs) > 0.5 * dx]
-    if not multi:
-        return 2.4 * d
-    lo, hi = cfg.cell_pitch_range[0] * d, cfg.cell_pitch_range[1] * d
-    coarse = np.linspace(lo, hi, 17)
-    best = float(coarse[int(np.argmin([_pitch_cost(multi, P, dx, cap) for P in coarse]))])
-    step = coarse[1] - coarse[0]
-    fine = np.linspace(max(lo, best - step), min(hi, best + step), 17)
-    return float(fine[int(np.argmin([_pitch_cost(multi, P, dx, cap) for P in fine]))])
+    k = np.where(use1, k1, k0).astype(int)
+    return k, use1.astype(int)
 
 
 def decode_lattice(xy, d0, cfg: Config):
-    """Dopasowanie siatki do (już wyprostowanych) kropek i dekodowanie."""
-    groups = split_by_gap(xy[:, 1], cfg.line_gap_factor * d0)
+    """Dopasowanie siatki do (już wyprostowanych) kropek i dekodowanie; siatka liczona dla całej linii."""
+    groups = group_lines(xy, d0, cfg)
     centers = []
     for g in groups:
         ys = xy[g, 1]
@@ -129,37 +124,102 @@ def decode_lattice(xy, d0, cfg: Config):
     gaps = np.concatenate(gaps) if gaps else np.array([])
     gaps = gaps[(gaps > 0.6 * d0) & (gaps < 1.6 * d0)]
     d_y = float(np.median(gaps)) if len(gaps) else d0
-    dx = d_y
 
     tops = resolve_line_tops(centers, d_y)
 
-    rough = [[xy[g[w], 0] for w in split_by_gap(xy[g, 0], cfg.word_gap_factor * d_y)]
-             for g in groups]
-    P = fit_cell_pitch([xs for words in rough for xs in words], d_y, dx, cfg)
+    p_range = (cfg.cell_pitch_range[0] * d_y, cfg.cell_pitch_range[1] * d_y)
+    dx_range = (0.85 * d_y, 1.15 * d_y)
+    first = [fit_line(xy[g, 0], d_y, p_range, dx_range) if len(g) >= 8 else None for g in groups]
+    good = [(len(g), f) for g, f in zip(groups, first) if f]
+    solid = [f for n, f in good if n >= 25] or [f for n, f in good]
+    if solid:
+        P_g = float(np.median([f[0] for f in solid]))
+        dx_g = float(np.median([f[1] for f in solid]))
+    else:
+        P_g, dx_g = 2.4 * d_y, d_y
+    near = (0.97 * P_g, 1.03 * P_g)
+    fits = [fit_line(xy[g, 0], d_y, near, (0.9 * dx_g, 1.1 * dx_g)) if len(g) else None
+            for g in groups]
 
-    word_gap = 1.5 * P - 0.5 * dx
-    words_per_line = [[g[w] for w in split_by_gap(xy[g, 0], word_gap)] for g in groups]
+    ang = [2 * np.pi * (f[2] % f[0]) / f[0] for g, f in zip(groups, fits) if f and len(g) >= 25]
+    phase_g = None
+    if ang:
+        phase_g = float(np.angle(np.mean(np.exp(1j * np.array(ang)))) * P_g / (2 * np.pi))
+        for i, g in enumerate(groups):
+            if len(g) < 12:
+                m = round((float(xy[g, 0].min()) - phase_g) / P_g)
+                fits[i] = (P_g, dx_g, phase_g + m * P_g)
 
-    result = Result(d=d_y, cell_pitch_ratio=P / d_y)
+    result = Result(d=d_y, cell_pitch_ratio=P_g / d_y)
     pad = 0.5 * d_y
-    for words, top in zip(words_per_line, tops):
+    for g, top, fit in zip(groups, tops, fits):
+        if fit is None:
+            result.lines.append([])
+            continue
+        P, dx, x0 = fit
+        xs, ys = xy[g, 0], xy[g, 1]
+        if len(g) >= 12:
+            slope, _ = np.polyfit(xs, ys, 1)
+            ys = ys - slope * (xs - xs.mean())
+        k, c = assign_cells(xs, x0, P, dx)
+        kmin = int(k.min())
+        k -= kmin
+        x0 += kmin * P
+        r = np.clip(np.round((ys - top) / d_y), 0, 2).astype(int)
+        grids = {}
+        for ki, ci, ri in zip(k, c, r):
+            grids.setdefault(int(ki), [0] * 6)[int(ri + 3 * ci)] = 1
         cells = []
-        for wi, w in enumerate(words):
-            xs, ys = xy[w, 0], xy[w, 1]
-            x0, k, c = fit_word(xs, P, dx)
-            r = np.clip(np.round((ys - top) / d_y), 0, 2).astype(int)
-            grids = {}
-            for ki, ci, ri in zip(k, c, r):
-                grids.setdefault(int(ki), [0] * 6)[int(ri + 3 * ci)] = 1
-            if wi > 0:
-                cells.append(Cell(BLANK, (0, 0, 0, 0)))
-            for i in range(int(k.max()) + 1):
-                xl = x0 + i * P
-                cells.append(Cell(tuple(grids.get(i, [0] * 6)),
-                                  (xl - pad, top - pad, xl + dx + pad, top + 2 * d_y + pad)))
+        for i in range(int(k.max()) + 1):
+            xl = x0 + i * P
+            cells.append(Cell(tuple(grids.get(i, [0] * 6)),
+                              (xl - pad, top - pad, xl + dx + pad, top + 2 * d_y + pad)))
         for cl, ch in zip(cells, decode_cells([c_.pattern for c_ in cells])):
             cl.char = ch
         result.lines.append(cells)
 
     result.text = "\n".join("".join(c.char for c in line).rstrip() for line in result.lines)
     return result
+
+def group_lines(xy, d0, cfg: Config):
+    """Grupy indeksów kropek należących do tej samej linii tekstu.
+    Linie dzielone w szerokich pasach x i śledzone między pasami."""
+    x, y = xy[:, 0], xy[:, 1]
+    W = 16.0 * d0                      # ~6 komórek: środkowy rząd prawie zawsze niepusty
+    strip = np.floor((x - x.min()) / W).astype(int)
+    thr = 2.2 * d0                     # max odległość klastra od środka linii
+    tracks = []                        # {"cy": float, "idx": [...]}
+
+    for s in range(int(strip.max()) + 1):
+        idx = np.where(strip == s)[0]
+        if idx.size == 0:
+            continue
+        clusters = [idx[g] for g in split_by_gap(y[idx], cfg.line_gap_factor * d0)]
+        touched = {}
+        for c in clusters:
+            cy = float(np.median(y[c]))
+            best, bd = None, thr
+            for ti, t in enumerate(tracks):
+                dd = abs(cy - t["cy"])
+                if dd < bd:
+                    best, bd = ti, dd
+            if best is None:
+                tracks.append({"cy": cy, "idx": []})
+                best = len(tracks) - 1
+            touched.setdefault(best, []).append(c)
+
+        for ti, cs in touched.items():
+            members = np.concatenate(cs)
+            t = tracks[ti]
+            first = not t["idx"]
+            t["idx"].extend(members.tolist())
+            med = float(np.median(y[members]))
+            if first:
+                t["cy"] = med
+            elif np.ptp(y[members]) >= 1.5 * d0:      # tylko pełnowymiarowe klastry
+                t["cy"] = 0.5 * t["cy"] + 0.5 * med
+
+    tracks = [t for t in tracks if t["idx"]]
+    tracks.sort(key=lambda t: float(np.mean(y[t["idx"]])))
+    return [np.array(t["idx"]) for t in tracks]
+    

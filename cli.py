@@ -63,7 +63,19 @@ def main():
         cv2.imwrite(args.save, vis)
         print(f"Zapisano: {args.save}")
     else:
-        cv2.imshow("Wykryte znaki Braille'a (po wyprostowaniu)", vis)
+        win_name = "Wykryte znaki Braille'a (po wyprostowaniu)"
+        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+        
+        h, w = vis.shape[:2]
+        max_w, max_h = 1200, 800
+        scale = min(max_w / w, max_h / h, 1.0)
+        
+        if scale < 1.0:
+            disp_vis = cv2.resize(vis, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        else:
+            disp_vis = vis
+            
+        cv2.imshow(win_name, disp_vis)
         cv2.waitKey(0)
         cv2.destroyAllWindows()
 
