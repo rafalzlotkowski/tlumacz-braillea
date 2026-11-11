@@ -5,7 +5,6 @@ from dataclasses import dataclass
 @dataclass
 class Config:
     preview_width: int = 800
-    preview_height: int = 800  
     max_work_side: int = 3400
     max_skew_deg: float = 25
     cell_pitch_range: tuple = (2.2, 3.8)

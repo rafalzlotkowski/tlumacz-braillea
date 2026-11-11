@@ -6,7 +6,6 @@ import cv2
 
 from config import Config
 from pipeline import process, select_roi, visualize
-from vision import preprocess
 
 
 def dots_of(pattern):
@@ -40,7 +39,7 @@ def main():
         crop = select_roi(img, cfg)
 
     try:
-        result, work, xy = process(crop, cfg)
+        result, work, xy, mask = process(crop, cfg)
     except ValueError as e:
         sys.exit(str(e))
 
@@ -53,31 +52,24 @@ def main():
     if args.debug:
         print(f"Wykryte kropki: {len(xy)}  (kąt {result.angle:.2f}°)")
         for i, line in enumerate(result.lines):
-            print(f"linia {i}: " + " ".join(dots_of(c.pattern) for c in line))
+            print(f"linia {i}: {len(line)} komórek, " + " ".join(dots_of(c.pattern) for c in line))
         base = (args.save or "debug.png").rsplit(".", 1)[0]
-        cv2.imwrite(base + "_mask.png", preprocess(work, cfg))
+        cv2.imwrite(base + "_mask.png", mask)
         print(f"Zapisano maskę: {base}_mask.png")
 
     vis = visualize(work, xy, result)
     if args.save:
         cv2.imwrite(args.save, vis)
         print(f"Zapisano: {args.save}")
-    else:
-        win_name = "Wykryte znaki Braille'a (po wyprostowaniu)"
-        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-        
-        h, w = vis.shape[:2]
-        max_w, max_h = 1200, 800
-        scale = min(max_w / w, max_h / h, 1.0)
-        
-        if scale < 1.0:
-            disp_vis = cv2.resize(vis, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-        else:
-            disp_vis = vis
-            
-        cv2.imshow(win_name, disp_vis)
-        cv2.waitKey(0)
-        cv2.destroyAllWindows()
+        return
+
+    win = "Wykryte znaki Braille'a (po wyprostowaniu)"
+    vh, vw = vis.shape[:2]
+    scale = min(1200 / vw, 800 / vh, 1.0)
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.imshow(win, cv2.resize(vis, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    cv2.waitKey(0)
+    cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
