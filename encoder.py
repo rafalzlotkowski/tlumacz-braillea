@@ -1,30 +1,45 @@
-"""Tekst polski -> Braille: kodowanie, łamanie na linie i strony, eksport do PEF."""
+"""Konwersja polskiego tekstu na Braille'a, łamanie na linie i strony oraz eksport do PEF."""
+
 import uuid
 from dataclasses import dataclass, field
 from xml.sax.saxutils import escape
 
 from letters import BRAILLE_DICT, BRAILLE_DIGITS, CAPITAL_SIGN, NUMBER_SIGN
 
+# odwrócenie mapowania z letters.py (wzór -> znak) na kierunek znak -> wzór
 CHAR_TO_CELL = {ch: pat for pat, ch in BRAILLE_DICT.items()}
+# cyfry w Braille'u odpowiadają wzorcom liter a-j
 DIGIT_TO_CELL = {d: CHAR_TO_CELL[letter] for letter, d in BRAILLE_DIGITS.items()}
 BLANK = CHAR_TO_CELL[" "]
 HYPHEN = CHAR_TO_CELL["-"]
 
-# Typograficzne warianty znaków sprowadzamy do tych z tabeli.
+# ujednolicenie znaków typograficznych do zestawu obsługiwanego przez tabelę
 _NORMALIZE = str.maketrans({
-    "–": "-", "—": "-", "‐": "-", "‑": "-", "“": "„", "«": "„", "»": "”",
-    "…": "...", "\u00a0": " ", "\t": " ",
+    "–": "-",
+    "—": "-",
+    "‐": "-",
+    "‑": "-",
+    "“": "„",
+    "«": "„",
+    "»": "”",
+    "…": "...",
+    "\u00a0": " ",
+    "\t": " ",
 })
 
+
 def _code(c):
+    """Przelicza wzorzec komórki (6 wartości 0/1) na offset znaku Unicode Braille'a."""
     return sum(v << i for i, v in enumerate(c))
 
 
 def _normalize(text):
+    """Normalizuje znaki końca linii oraz wybrane znaki typograficzne i spacje."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     out, prev = [], " "
     for ch in text:
-        if ch == '"':  # prosty cudzysłów: otwierający na początku słowa, zamykający w pozostałych miejscach
+        # prosty cudzysłów traktujemy jako otwierający po białym znaku lub nawiasach (, [
+        if ch == '"':
             ch = "„" if prev in " \n([" else "”"
         out.append(ch)
         prev = ch
@@ -32,13 +47,19 @@ def _normalize(text):
 
 
 def encode_word(word):
-    """Koduje jedno słowo (bez spacji). Zwraca (komórki, pominięte znaki)."""
+    """Koduje pojedyncze słowo na listę komórek Braille'a.
+
+    Zwraca krotkę `(cells, unknown)`, gdzie `unknown` zawiera znaki pominięte
+    z powodu braku w tabeli.
+    """
     letters = [c for c in word if c.isalpha()]
+    # co najmniej dwie wielkie litery w słowie oznaczamy podwójnym znakiem wielkości
     all_caps = len(letters) >= 2 and all(c.isupper() for c in letters)
     cells, unknown = [], []
     number = caps_done = False
     for ch in word:
         if ch in DIGIT_TO_CELL:
+            # znak liczby wstawiamy tylko przed pierwszą cyfrą bieżącego ciągu
             if not number:
                 cells.append(NUMBER_SIGN)
                 number = True
@@ -48,12 +69,13 @@ def encode_word(word):
         if low not in CHAR_TO_CELL or low == " ":
             unknown.append(ch)
             continue
+        # przecinek i kropka mogą występować wewnątrz zapisu liczby (np. 3,14)
         if ch not in ",.":
             number = False
         if ch.isupper():
             if not all_caps:
                 cells.append(CAPITAL_SIGN)
-            elif not caps_done:  # całe słowo wielkimi literami: podwójny znak na początku
+            elif not caps_done:
                 cells += [CAPITAL_SIGN, CAPITAL_SIGN]
                 caps_done = True
         cells.append(CHAR_TO_CELL[low])
@@ -61,9 +83,10 @@ def encode_word(word):
 
 
 def _wrap(words, width):
-    """Układa słowa w linie o szerokości do width komórek; za długie słowa dzieli łącznikiem."""
+    """Łamie zakodowane słowa na linie o maksymalnej szerokości `width` komórek."""
     lines, cur = [], []
     for w in words:
+        # słowa dłuższe niż szerokość linii dzielimy z łącznikiem na końcu fragmentu
         while len(w) > width:
             if cur:
                 lines.append(cur)
@@ -80,13 +103,16 @@ def _wrap(words, width):
 
 
 def _pages(lines, rows):
+    """Dzieli linie na strony po maksymalnie `rows` wierszy; pusty tekst daje jedną pustą stronę."""
     return [lines[i:i + rows] for i in range(0, len(lines), rows)] or [[]]
 
 
 @dataclass
 class Braille:
-    lines: list = field(default_factory=list)    # linia = lista komórek; pusta lista = pusty wiersz
-    skipped: list = field(default_factory=list)  # znaki spoza tabeli, które pominięto
+    """Przechowuje zakodowane linie Braille'a, listę pominiętych znaków i szerokość linii."""
+
+    lines: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
     width: int = 32
 
     @staticmethod
@@ -94,14 +120,15 @@ class Braille:
         return "".join(chr(0x2800 + _code(c)) for c in line)
 
     def unicode(self):
-        """Tekst ze znakami ⠁⠃⠉ do pokazania na ekranie."""
+        """Zwraca tekst w postaci znaków Unicode Braille'a (U+2800..U+283F)."""
         return "\n".join(self._row(line) for line in self.lines)
 
     def pef(self, rows=25, title="Braille"):
-        """Plik PEF (XML) do programów obsługujących drukarki brajlowskie."""
+        """Generuje dokument XML w formacie PEF (Portable Embosser Format / DAISY)."""
         pages = "".join(
             "<page>" + "".join(f"<row>{self._row(line)}</row>" for line in page) + "</page>"
-            for page in _pages(self.lines, rows))
+            for page in _pages(self.lines, rows)
+        )
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<pef xmlns="http://www.daisy.org/ns/2008/pef" version="2008-1"><head>'
@@ -110,22 +137,27 @@ class Braille:
             f'<dc:identifier>urn:uuid:{uuid.uuid4()}</dc:identifier>'
             f'<dc:title>{escape(title)}</dc:title><dc:language>pl</dc:language></meta></head>'
             f'<body><volume cols="{self.width}" rows="{rows}" rowgap="0" duplex="false">'
-            f'<section>{pages}</section></volume></body></pef>')
+            f'<section>{pages}</section></volume></body></pef>'
+        )
 
 
 def encode_text(text, width=32):
-    """Tekst -> Braille podzielony na linie o szerokości width (domyślnie 32 komórki)."""
+    """Zamienia tekst na obiekt `Braille` z zachowaniem akapitów i szerokości `width`."""
     if width < 2:
         raise ValueError("Szerokość linii musi wynosić co najmniej 2 komórki.")
     lines, skipped = [], []
+    # każdy akapit łamiemy osobno, aby zachować podziały na linie/akapity
     for para in _normalize(text).split("\n"):
         words = []
         for w in para.split():
             cells, unknown = encode_word(w)
+            # zachowujemy kolejność występowania pominiętych znaków bez duplikatów
             skipped += [c for c in unknown if c not in skipped]
             if cells:
                 words.append(cells)
+        # pusty akapit (lub złożony wyłącznie z nieznanych znaków) daje pustą linię
         lines += _wrap(words, width) or [[]]
+    # usuwamy puste linie na samym końcu dokumentu
     while lines and not lines[-1]:
         lines.pop()
     return Braille(lines, skipped, width)

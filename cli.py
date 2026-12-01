@@ -1,14 +1,16 @@
-"""Dekoder polskiego Braille'a ze zdjęcia: python cli.py zdjecie.jpg [--roi X Y W H] [--save wynik.png]"""
+"""CLI do uruchamiania dekodera polskiego Braille'a na obrazach."""
+
 import argparse
 import sys
 
 import cv2
 
 from config import Config
-from pipeline import process, select_roi, visualize
+from pipeline import process, visualize
 
 
 def dots_of(pattern):
+    """Zamienia 6-elementowy wzorzec komórki na numery kropek 1-6 ('_' dla pustej)."""
     return "".join(str(i + 1) for i, v in enumerate(pattern) if v) or "_"
 
 
@@ -21,12 +23,16 @@ def main():
     ap.add_argument("--save", help="zapisz wizualizację do pliku zamiast pokazywać okno")
     ap.add_argument("--debug", action="store_true",
                     help="wypisz każdą komórkę jako numery punktów i zapisz maskę")
-    ap.add_argument("--no-split", action="store_true", help="nie rozdzielaj dużych plam")
+    ap.add_argument("--split", action=argparse.BooleanOptionalAction, default=defaults.split_blobs,
+                    help="rozdzielaj zlane plamy (domyślnie: %(default)s)")
     ap.add_argument("--depth", type=float, default=defaults.depth_frac,
                     help="głębokość progu 0.2-0.8 (mniej = luźniej, więcej = ostrzej)")
     args = ap.parse_args()
 
-    cfg = Config(split_blobs=not args.no_split, depth_frac=args.depth)
+    try:
+        cfg = Config(depth_frac=args.depth, split_blobs=args.split)
+    except ValueError as e:
+        sys.exit(str(e))
 
     img = cv2.imread(args.image)
     if img is None:
@@ -36,7 +42,7 @@ def main():
         x, y, w, h = args.roi
         crop = img[y:y + h, x:x + w]
     else:
-        crop = select_roi(img, cfg)
+        crop = img
 
     try:
         result, work, xy, mask = process(crop, cfg)
@@ -53,6 +59,7 @@ def main():
         print(f"Wykryte kropki: {len(xy)}  (kąt {result.angle:.2f}°)")
         for i, line in enumerate(result.lines):
             print(f"linia {i}: {len(line)} komórek, " + " ".join(dots_of(c.pattern) for c in line))
+        # nazwa maski bazuje na ścieżce zapisu lub domyślnym debug.png
         base = (args.save or "debug.png").rsplit(".", 1)[0]
         cv2.imwrite(base + "_mask.png", mask)
         print(f"Zapisano maskę: {base}_mask.png")
@@ -65,6 +72,7 @@ def main():
 
     win = "Wykryte znaki Braille'a (po wyprostowaniu)"
     vh, vw = vis.shape[:2]
+    # dopasowujemy podgląd do maksymalnego rozmiaru okna, nie powiększając małych obrazów
     scale = min(1200 / vw, 800 / vh, 1.0)
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.imshow(win, cv2.resize(vis, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))

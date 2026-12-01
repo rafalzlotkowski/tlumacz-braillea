@@ -1,4 +1,12 @@
-"""Dopasowanie siatki komórek do wyprostowanych kropek i dekodowanie."""
+# Dopasowanie siatki komórek do wyprostowanych kropek i dekodowanie.
+#
+# Oznaczenia używane w całym pliku:
+#   d0  - typowa odległość między sąsiednimi kropkami (px), z nn_distance
+#   d_y - odstęp między rzędami kropek w komórce (px), wyznaczany w decode_lattice
+#   P   - rozstaw komórek w linii (px)
+#   dx  - odstęp między lewą a prawą kolumną kropek w komórce (px)
+# Komórka ma 2 kolumny x 3 rzędy; kropki 1-3 to lewa kolumna, 4-6 prawa,
+# stąd indeks kropki w komórce = rząd + 3 * kolumna.
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -9,8 +17,8 @@ from letters import decode_cells
 
 @dataclass
 class Cell:
-    pattern: tuple
-    bbox: tuple
+    pattern: tuple  # 6 wartości 0/1, kolejność jak numery kropek 1-6
+    bbox: tuple     # (x1, y1, x2, y2) w px obrazu po prostowaniu
     char: str = ""
 
 
@@ -19,12 +27,11 @@ class Result:
     text: str = ""
     lines: list = field(default_factory=list)
     d: float = 0.0
-    cell_pitch_ratio: float = 0.0
-    angle: float = 0.0
+    cell_pitch_ratio: float = 0.0  # P / d_y, standardowo ok. 2.4
+    angle: float = 0.0             # uzupełniane w pipeline.process
 
 
 def split_by_gap(values, eps):
-    """Dzieli wartości na grupy tam, gdzie luka między sąsiednimi przekracza eps."""
     values = np.asarray(values, float)
     if values.size == 0:
         return []
@@ -34,12 +41,10 @@ def split_by_gap(values, eps):
 
 
 def group_lines(xy, d0, cfg: Config):
-    """Przypisuje kropki do linii tekstu. Linie szukamy osobno w szerokich pionowych
-    pasach i śledzimy od pasa do pasa, więc lekkie pochylenie ich nie skleja."""
     x, y = xy[:, 0], xy[:, 1]
-    strip = np.floor((x - x.min()) / (16.0 * d0)).astype(int)   # pas ma ok. 6 komórek
-    thr = 2.2 * d0                     # tyle najwyżej może dzielić klaster od środka linii
-    tracks = []                        # linia: {"cy": środek y, "idx": indeksy kropek}
+    strip = np.floor((x - x.min()) / (16.0 * d0)).astype(int)
+    thr = 2.2 * d0
+    tracks = []
 
     for s in range(int(strip.max()) + 1):
         idx = np.where(strip == s)[0]
@@ -62,7 +67,7 @@ def group_lines(xy, d0, cfg: Config):
             med = float(np.median(y[members]))
             if not t["idx"]:
                 t["cy"] = med
-            elif np.ptp(y[members]) >= 1.5 * d0:      # środek poprawiają tylko klastry o pełnej wysokości
+            elif np.ptp(y[members]) >= 1.5 * d0:
                 t["cy"] = 0.5 * t["cy"] + 0.5 * med
             t["idx"].extend(members.tolist())
 
@@ -72,7 +77,6 @@ def group_lines(xy, d0, cfg: Config):
 
 
 def resolve_line_tops(centers_per_line, d_y):
-    """Wysokość górnego rzędu (punkty 1 i 4) dla każdej linii."""
     full = [i for i, c in enumerate(centers_per_line)
             if len(c) == 3 and np.all(np.abs(np.diff(c) - d_y) < 0.25 * d_y)]
     full_tops = [centers_per_line[i][0] for i in full]
@@ -105,30 +109,49 @@ def _circ(u, a, period):
 
 
 def assign_cells(xs, x0, P, dx):
-    """Dla każdej kropki: numer komórki i kolumna w komórce (0 lub 1)."""
     k0 = np.round((xs - x0) / P)
     k1 = np.round((xs - x0 - dx) / P)
     use1 = np.abs(xs - x0 - dx - k1 * P) < np.abs(xs - x0 - k0 * P)
     return np.where(use1, k1, k0).astype(int), use1.astype(int)
 
 
+def track_cells(xs, x0, P, dx):
+    k, c, off = np.zeros(len(xs), int), np.zeros(len(xs), int), np.zeros(len(xs))
+    recent, shift = [], 0.0
+    for i in np.argsort(xs):
+        u = xs[i] - x0 - shift
+        k0, k1 = round(u / P), round((u - dx) / P)
+        ci = int(abs(u - dx - k1 * P) < abs(u - k0 * P))
+        k[i], c[i] = (k1 if ci else k0), ci
+        off[i] = xs[i] - x0 - k[i] * P - ci * dx
+        recent.append(off[i])
+        shift = float(np.median(recent[-6:]))
+    return k, c, off
+
+
 def fit_line(xs, p_range, dx_range):
-    """Dopasowuje siatkę do całej linii. Zwraca (P, dx, x0): rozstaw komórek, szerokość komórki i położenie pierwszej."""
     xs = np.sort(np.asarray(xs, float))
     xmin = float(xs[0])
     u0 = xs - xmin
+    dxs = np.arange(dx_range[0], dx_range[1] + 1e-9, 1.0)
+    n_dx = len(dxs)
     best = (np.inf, None)
+
     for P in np.arange(p_range[0], p_range[1], 0.25):
-        u = u0 % P
+        u = (u0 % P)[:, None]
         phases = np.arange(0.0, P, 1.0)
-        for dx in np.arange(dx_range[0], dx_range[1] + 1e-9, 1.0):
-            r = np.minimum(_circ(u[:, None], phases[None, :], P),
-                           _circ(u[:, None], phases[None, :] + dx, P))
-            cost = (np.minimum(r, 0.35 * dx) ** 2).sum(axis=0)
+        n_ph = len(phases)
+        shifts = dxs[0] + np.arange(n_ph + n_dx - 1)
+        left2 = _circ(u, phases[None, :], P) ** 2
+        right2 = _circ(u, shifts[None, :], P) ** 2
+        for j in range(n_dx):
+            clip = 0.35 * dxs[j]
+            cost = np.minimum(np.minimum(left2, right2[:, j:j + n_ph]), clip * clip).sum(axis=0)
             i = int(np.argmin(cost))
             if cost[i] < best[0]:
-                best = (float(cost[i]), (P, dx, xmin + phases[i]))
+                best = (float(cost[i]), (P, dxs[j], xmin + phases[i]))
     P, dx, x0 = best[1]
+
     for _ in range(3):
         k, c = assign_cells(xs, x0, P, dx)
         ok = np.abs(xs - x0 - c * dx - k * P) < 0.35 * dx
@@ -140,8 +163,7 @@ def fit_line(xs, p_range, dx_range):
 
 
 def decode_lattice(xy, d0, cfg: Config):
-    """Dzieli kropki na linie, dopasowuje siatkę do każdej z nich i dekoduje tekst."""
-    groups = group_lines(xy, d0, cfg)
+    groups = [g for g in group_lines(xy, d0, cfg) if len(g) >= 3]
     centers = [[float(np.median(xy[g, 1][r]))
                 for r in split_by_gap(xy[g, 1], cfg.row_gap_factor * d0)] for g in groups]
 
@@ -152,15 +174,15 @@ def decode_lattice(xy, d0, cfg: Config):
     tops = resolve_line_tops(centers, d_y)
 
     p_range = (cfg.cell_pitch_range[0] * d_y, cfg.cell_pitch_range[1] * d_y)
-    first = [fit_line(xy[g, 0], p_range, (0.85 * d_y, 1.15 * d_y)) if len(g) >= 8 else None
-             for g in groups]
-    good = [(len(g), f) for g, f in zip(groups, first) if f]
-    solid = [f for n, f in good if n >= 25] or [f for n, f in good]
+    pool = [g for g in groups if len(g) >= 25] or [g for g in groups if len(g) >= 8]
+    solid = [fit_line(xy[g, 0], p_range, (0.85 * d_y, 1.15 * d_y)) for g in pool]
+
     if solid:
         P_g = float(np.median([f[0] for f in solid]))
         dx_g = float(np.median([f[1] for f in solid]))
     else:
         P_g, dx_g = 2.4 * d_y, d_y
+
     fits = [fit_line(xy[g, 0], (0.97 * P_g, 1.03 * P_g), (0.9 * dx_g, 1.1 * dx_g)) if len(g) else None
             for g in groups]
 
@@ -180,18 +202,25 @@ def decode_lattice(xy, d0, cfg: Config):
             continue
         P, dx, x0 = fit
         xs, ys = xy[g, 0], xy[g, 1]
-        k, c = assign_cells(xs, x0, P, dx)
+        k, c, off = track_cells(xs, x0, P, dx)
+
         kmin = int(k.min())
         k -= kmin
         x0 += kmin * P
+
         r = np.clip(np.round((ys - top) / d_y), 0, 2).astype(int)
         grids = {}
         for ki, ci, ri in zip(k, c, r):
             grids.setdefault(int(ki), [0] * 6)[int(ri + 3 * ci)] = 1
-        pats = [tuple(grids.get(i, [0] * 6)) for i in range(int(k.max()) + 1)]
+        n = int(k.max()) + 1
+        pats = [tuple(grids.get(i, [0] * 6)) for i in range(n)]
+
+        known = np.unique(k)
+        shift = np.interp(np.arange(n), known, [off[k == ki].mean() for ki in known])
         result.lines.append([
-            Cell(p, (x0 + i * P - pad, top - pad, x0 + i * P + dx + pad, top + 2 * d_y + pad), ch)
-            for i, (p, ch) in enumerate(zip(pats, decode_cells(pats)))])
+            Cell(p, (xl - pad, top - pad, xl + dx + pad, top + 2 * d_y + pad), ch)
+            for i, (p, ch) in enumerate(zip(pats, decode_cells(pats)))
+            for xl in [x0 + i * P + shift[i]]])
 
     result.text = "\n".join("".join(c.char for c in line).rstrip() for line in result.lines)
     return result
