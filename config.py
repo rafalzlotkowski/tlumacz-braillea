@@ -32,6 +32,30 @@ class Config:
     line_gap_factor: float = 1.21          # próg pionowej przerwy między liniami tekstu (* d0)
     row_gap_factor: float = 0.34           # próg pionowej przerwy między rzędami kropek wewnątrz linii (* d0)
 
+    # --- Dopasowanie siatki: progi liczby kropek (lattice.decode_lattice) ---
+    min_dots_in_line: int = 3              # grupy krótsze niż to traktujemy jako szum, nie linię
+    min_dots_solid_fallback: int = 8       # próg awaryjny dla dopasowania globalnego, gdy brak długich linii
+    min_dots_own_phase: int = 12           # linie krótsze niż to dostają fazę globalną zamiast własnej
+    min_dots_solid: int = 25               # linia wiarygodna: używana do dopasowania globalnego i fazy globalnej
+
+    # --- Dopasowanie siatki: tolerancje ---
+    row_gap_range: tuple = (0.6, 1.6)      # dopuszczalny odstęp rzędów przy estymacji d_y (* d0)
+    dx_tol_global: float = 0.15            # tolerancja dx w pierwszym przebiegu (względem d_y)
+    pitch_tol_local: float = 0.03          # tolerancja P przy dopasowaniu per linia (względem P globalnego)
+    dx_tol_local: float = 0.10             # tolerancja dx przy dopasowaniu per linia (względem dx globalnego)
+
     def __post_init__(self):
         if not DEPTH_RANGE[0] <= self.depth_frac <= DEPTH_RANGE[1]:
             raise ValueError(f"depth_frac musi mieścić się w {DEPTH_RANGE}, jest {self.depth_frac}")
+        if not (self.min_dots_in_line <= self.min_dots_solid_fallback
+                <= self.min_dots_own_phase <= self.min_dots_solid):
+            raise ValueError(
+                "Progi muszą spełniać: min_dots_in_line <= min_dots_solid_fallback "
+                "<= min_dots_own_phase <= min_dots_solid"
+            )
+        lo, hi = self.row_gap_range
+        if not 0 < lo < hi:
+            raise ValueError(f"row_gap_range musi spełniać 0 < min < max, jest {self.row_gap_range}")
+        for name in ("dx_tol_global", "pitch_tol_local", "dx_tol_local"):
+            if not 0 < getattr(self, name) < 1:
+                raise ValueError(f"{name} musi mieścić się w (0, 1), jest {getattr(self, name)}")

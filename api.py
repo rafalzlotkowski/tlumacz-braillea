@@ -120,9 +120,10 @@ def decode(
         ],
     }
     if preview:
-        # podgląd: JPEG w base64, żeby odpowiedź pozostała pojedynczym obiektem JSON
         vis = visualize(work, xy, result)
         ok, jpg = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            raise HTTPException(500, "Nie udało się utworzyć podglądu.")
         out["preview"] = {
             "jpeg_base64": base64.b64encode(jpg.tobytes()).decode(),
             "width": vis.shape[1],

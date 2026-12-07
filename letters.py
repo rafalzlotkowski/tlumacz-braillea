@@ -30,6 +30,7 @@ _PUNCT = {
     "@": "345", "*": "35", "/": "256", "\\": "1246", " ": "",
 }
 
+
 # odwrotne mapowanie (wzór -> znak) używane przy odczycie komórek ze zdjęcia
 BRAILLE_DICT = {cell(v): ch for ch, v in {**_LETTERS, **_PUNCT}.items()}
 # asercja gwarantuje unikalność każdego wzorca w słowniku dekodującym
@@ -43,10 +44,12 @@ SIGN_LABELS = {CAPITAL_SIGN: "^", NUMBER_SIGN: "#"}
 # w Braille'u cyfry 1-0 zapisuje się jako litery a-j poprzedzone znakiem liczby
 BRAILLE_DIGITS = dict(zip("abcdefghij", "1234567890"))
 
+TERMINATOR = cell("6")
+assert TERMINATOR not in BRAILLE_DICT, "Kasownik koliduje z wzorcem w tabeli!"
+SIGN_LABELS = {CAPITAL_SIGN: "^", NUMBER_SIGN: "#", TERMINATOR: "|"}
 
 def decode_cells(patterns):
     """Dekoduje sekwencję wzorców komórek za pomocą prostego automatu stanów.
-
     Zwraca listę fragmentów tekstu o długości równej `patterns` (pusty ciąg `""`
     dla znaków sterujących, aby zachować indeksowanie 1:1 względem komórek).
     """
@@ -54,6 +57,8 @@ def decode_cells(patterns):
     upper_next = upper_word = number = False
     for pat in patterns:
         if pat == CAPITAL_SIGN:
+            # znak wielkiej litery przerywa tryb liczby (po "1" + wielka litera nie trzeba kasownika)
+            number = False
             # drugi kolejny znak wielkości przełącza tryb całego słowa wielkimi literami
             if upper_next:
                 upper_word = True
@@ -62,6 +67,11 @@ def decode_cells(patterns):
             continue
         if pat == NUMBER_SIGN:
             number = True
+            out.append("")
+            continue
+        if pat == TERMINATOR and number:
+            # kasownik ma sens tylko w trybie liczby; poza nim wzorzec traktujemy jak nieznany
+            number = False
             out.append("")
             continue
         ch = BRAILLE_DICT.get(pat, UNKNOWN_CHAR)
